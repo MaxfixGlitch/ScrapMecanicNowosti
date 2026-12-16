@@ -7,8 +7,8 @@ on:
       - "scripts/**"
       - "data/translations.json"
   schedule:
-    # каждые 6 часов
-    - cron: "17 */6 * * *"
+    # Раз в час, вне начала часа. GitHub может задерживать/пропускать расписание.
+    - cron: "29 * * * *"
   workflow_dispatch:
 
 permissions:

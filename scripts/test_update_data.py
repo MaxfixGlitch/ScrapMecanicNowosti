@@ -40,5 +40,51 @@ class UpdatedNewsTests(unittest.TestCase):
         self.assertTrue(completed["translated"])
 
 
+class FormattingTests(unittest.TestCase):
+    def paragraphs(self, text):
+        return collector.serialize(collector.paragraph_nodes(collector.sanitize_html(text)))
+
+    def test_blank_lines_become_paragraphs_and_inline_tags_stay_inline(self):
+        body = self.paragraphs('<h2>Новость</h2>\n\nПервый абзац.\n\nТекст <b>важный</b> и <a href="https://example.com">ссылка</a>.')
+        self.assertIn('<p>Первый абзац.</p>', body)
+        self.assertIn('<p>Текст <b>важный</b> и <a ', body)
+        self.assertEqual(body.count('<p>'), 2)
+        self.assertEqual(self.paragraphs(body), body)
+
+    def test_existing_blocks_lists_images_and_video_are_preserved(self):
+        source = '<p>Абзац <b>жирный</b>.</p><ul><li>Пункт</li></ul><img src="https://example.com/a.png"><pre>a\n\nb</pre>'
+        body = self.paragraphs(source)
+        self.assertEqual(body.count('<p>'), 1)
+        self.assertIn('<li>Пункт</li>', body)
+        self.assertIn('<pre>a\n\nb</pre>', body)
+        self.assertIn('<img ', body)
+
+    def test_translation_cannot_remove_inline_spaces_or_paragraphs(self):
+        raw = {"gid": "1", "date": 100, "title": "Patch", "contents":
+               '<h2>Update</h2>\n\nFirst paragraph.\n\nUse <b>FMOD banks</b> and <a href="https://example.com">example</a>.\n\nLast paragraph.'}
+        with patch.object(collector, "translation_available", return_value=True), \
+             patch.object(collector, "translate_block", return_value=("Обновление", "test")), \
+             patch.object(collector, "translate_many", side_effect=lambda parts: [p.strip() for p in parts]):
+            item = collector.build_items([raw], {}, {})[0]
+        self.assertEqual(item['body'].count('<p>'), 3)
+        self.assertIn('Use <b>FMOD banks</b> and <a ', item['body'])
+        # Canonical original must stay unchanged, otherwise every old article
+        # would be needlessly translated again and trigger false revisions.
+        self.assertNotIn('<p>', item['body_en'])
+
+    def test_legacy_spacing_can_be_restored_without_changing_link_target(self):
+        source = collector.sanitize_html('Our <a href="mailto:bugs@example.com">bugs@example.com</a>. Please report.')
+        target = collector.sanitize_html('Наш<a href="mailto:bugs@example.com">bugs@example.com</a>.Пожалуйста, сообщите.')
+        body = collector.serialize(collector.restore_inline_spacing(source, target))
+        self.assertIn('Наш <a ', body)
+        self.assertIn('href="mailto:bugs@example.com"', body)
+
+    def test_spacing_restoration_does_not_guess_for_different_structures(self):
+        source = collector.sanitize_html('Our <b>text</b>.')
+        target = collector.sanitize_html('<p>Наш <b>текст</b>.</p>')
+        before = collector.serialize(target)
+        self.assertEqual(collector.serialize(collector.restore_inline_spacing(source, target)), before)
+
+
 if __name__ == "__main__":
     unittest.main()

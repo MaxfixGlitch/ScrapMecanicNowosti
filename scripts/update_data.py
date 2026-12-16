@@ -312,6 +312,69 @@ def serialize(nodes):
     return "".join(parts)
 
 
+def preserve_text_edges(source, translated):
+    """Translators strip text nodes; HTML inline boundaries must retain spaces."""
+    leading = re.match(r"^\s*", source).group()
+    trailing = re.search(r"\s*$", source).group()
+    return leading + translated.strip() + trailing
+
+
+def restore_inline_spacing(source_nodes, translated_nodes):
+    # Repair legacy translations only when their structure still matches exactly.
+    signature = lambda ns: [(n["type"], n.get("tag")) for n in ns]
+    if signature(source_nodes) == signature(translated_nodes):
+        for source, target in zip(source_nodes, translated_nodes):
+            if source["type"] == "text" and source["text"].strip():
+                target["text"] = preserve_text_edges(source["text"], target["text"])
+    return translated_nodes
+
+
+def paragraph_nodes(nodes):
+    """Turn root-level blank-line-separated Steam prose into real paragraphs.
+
+    Existing blocks, inline emphasis, links, lists and media remain intact.
+    Run BEFORE translation so a provider cannot collapse paragraph boundaries.
+    """
+    blocks = {"p", "div", "center", "h1", "h2", "h3", "h4", "h5",
+              "ul", "ol", "li", "blockquote", "table", "pre"}
+    out, pending, stack = [], [], []
+
+    def flush():
+        if any(n["type"] != "text" or n["text"].strip() for n in pending):
+            out.append({"type": "start", "tag": "p", "attrs": {}})
+            out.extend(pending)
+            out.append({"type": "end", "tag": "p"})
+        pending.clear()
+
+    for node in nodes:
+        kind, tag = node["type"], node.get("tag")
+        in_block = any(t in blocks for t in stack)
+        if kind == "start":
+            if tag in blocks and not in_block:
+                flush()
+            (out if in_block or tag in blocks else pending).append(node)
+            stack.append(tag)
+        elif kind == "end":
+            (out if in_block else pending).append(node)
+            if stack:
+                stack.pop()
+        elif in_block:
+            out.append(node)
+        elif kind == "void" and tag in {"img", "hr"} and not stack:
+            flush()
+            out.append(node)
+        elif kind == "text" and not stack:
+            for part in re.split(r"(\n[ \t\r]*\n(?:[ \t\r]*\n)*)", node["text"]):
+                if re.fullmatch(r"\n[ \t\r]*\n(?:[ \t\r]*\n)*", part):
+                    flush()
+                elif part:
+                    pending.append({"type": "text", "text": part})
+        else:
+            pending.append(node)
+    flush()
+    return out
+
+
 URL_RE = re.compile(r"^https?://\S+$")
 
 
@@ -635,13 +698,14 @@ def build_items(raw_items, old_by_gid, manual_translations):
             item["translated"] = True
             item["translation"] = "manual"
         elif reused:
-            item["body"] = old["body"]
+            restored = restore_inline_spacing(nodes_en, sanitize_html(old["body"]))
+            item["body"] = serialize(paragraph_nodes(restored))
             item["preview"] = old.get("preview") or ""
             item["translated"] = True
             item["translation"] = old.get("translation", "auto")
         elif translated_now < TRANSLATE_LIMIT and translation_available():
             translated_now += 1
-            nodes = sanitize_html(raw.get("contents") or "")
+            nodes = paragraph_nodes(sanitize_html(raw.get("contents") or ""))
             texts = [
                 n["text"]
                 for n in nodes
@@ -658,7 +722,7 @@ def build_items(raw_items, old_by_gid, manual_translations):
                     if n["type"] == "text" and n["text"].strip():
                         tr = body_ru_parts[idx] if idx < len(body_ru_parts) else None
                         if tr:
-                            n["text"] = tr
+                            n["text"] = preserve_text_edges(n["text"], tr)
                         idx += 1
                 item["body"] = serialize(nodes)
                 item["preview"] = html_text_preview(nodes)
@@ -685,7 +749,7 @@ def build_items(raw_items, old_by_gid, manual_translations):
         # Подчищаем артефакты машинного перевода в уже сохранённых текстах
         # (например «переведённые» теги вида [п] или [час]).
         if item["body"]:
-            item["body"] = upgrade_youtube(cleanup_marks(item["body"]))
+            item["body"] = serialize(paragraph_nodes(sanitize_html(upgrade_youtube(cleanup_marks(item["body"])))))
 
         items.append(item)
 

@@ -662,7 +662,10 @@ def build_items(raw_items, old_by_gid, manual_translations):
                         idx += 1
                 item["body"] = serialize(nodes)
                 item["preview"] = html_text_preview(nodes)
-                item["translated"] = bool(title_ru)
+                # A translated title alone is not a translated patch note.
+                # Keep retrying partial/failed body translations on the next run;
+                # the VK publisher must not announce an English/partial update.
+                item["translated"] = bool(title_ru) and len(body_ru_parts) == len(texts) and all(body_ru_parts)
                 item["translation"] = "auto"
             log("переведён пост", gid, "->", item["translated"])
 
